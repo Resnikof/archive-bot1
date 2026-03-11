@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Legal Archive</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--tg-theme-bg-color, #1a1a2e);
+    color: var(--tg-theme-text-color, #eee);
+    min-height: 100vh;
+    padding: 16px;
+  }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .sub { font-size: 13px; opacity: .5; margin-bottom: 16px; }
+
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tab {
+    flex: 1; padding: 8px; border-radius: 10px; text-align: center;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    background: rgba(255,255,255,.07); border: none; color: inherit;
+    transition: background .2s;
+  }
+  .tab.active { background: #5b6bff; color: #fff; }
+
+  .chat-list { display: flex; flex-direction: column; gap: 10px; }
+  .chat-card {
+    background: rgba(255,255,255,.06);
+    border-radius: 12px; padding: 14px 16px;
+    cursor: pointer; transition: background .15s;
+    border-left: 3px solid transparent;
+  }
+  .chat-card:hover { background: rgba(255,255,255,.11); }
+  .chat-card.has-events { border-left-color: #ff5c5c; }
+  .chat-title { font-weight: 600; font-size: 15px; }
+  .chat-meta { font-size: 12px; opacity: .5; margin-top: 4px; }
+  .badge {
+    display: inline-block; font-size: 11px; padding: 2px 7px;
+    border-radius: 20px; margin-left: 8px; font-weight: 700;
+  }
+  .badge-red { background: #ff5c5c33; color: #ff5c5c; }
+  .badge-blue { background: #5b6bff33; color: #8a97ff; }
+
+  /* Экран чата */
+  #chat-view { display: none; }
+  .back-btn {
+    background: none; border: none; color: #5b6bff;
+    font-size: 15px; cursor: pointer; padding: 0 0 14px 0;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .msg-wrap { display: flex; flex-direction: column; gap: 10px; }
+  .msg {
+    background: rgba(255,255,255,.06);
+    border-radius: 12px; padding: 12px 14px;
+    position: relative;
+  }
+  .msg.deleted { border-left: 3px solid #ff5c5c; opacity: .75; }
+  .msg.edited  { border-left: 3px solid #f5a623; }
+  .msg-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .msg-name { font-weight: 600; font-size: 13px; }
+  .msg-time { font-size: 11px; opacity: .4; }
+  .msg-text { font-size: 14px; line-height: 1.5; }
+  .msg-label {
+    font-size: 11px; padding: 2px 6px; border-radius: 6px;
+    margin-top: 6px; display: inline-block;
+  }
+  .label-del { background: #ff5c5c22; color: #ff5c5c; }
+  .label-edit { background: #f5a62322; color: #f5a623; }
+
+  /* События */
+  .event-card {
+    background: rgba(255,92,92,.08);
+    border: 1px solid rgba(255,92,92,.2);
+    border-radius: 12px; padding: 12px 14px; margin-bottom: 10px;
+  }
+  .event-title { font-weight: 700; font-size: 13px; color: #ff5c5c; margin-bottom: 6px; }
+  .event-orig {
+    background: rgba(0,0,0,.3); border-radius: 8px;
+    padding: 8px 10px; font-size: 13px; margin-top: 6px;
+    font-family: monospace; line-height: 1.4;
+  }
+
+  .empty { text-align: center; opacity: .35; margin-top: 48px; font-size: 14px; }
+  .spinner {
+    width: 32px; height: 32px; margin: 48px auto;
+    border: 3px solid rgba(255,255,255,.1);
+    border-top-color: #5b6bff;
+    border-radius: 50%; animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<div id="main-view">
+  <h1>📂 Архив переписок</h1>
+  <p class="sub" id="uid-label">загрузка...</p>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('chats')">💬 Чаты</button>
+    <button class="tab" onclick="switchTab('events')">⚠️ События</button>
+  </div>
+
+  <div id="tab-chats">
+    <div id="chat-list" class="chat-list"><div class="spinner"></div></div>
+  </div>
+  <div id="tab-events" style="display:none">
+    <div id="events-list"><div class="spinner"></div></div>
+  </div>
+</div>
+
+<div id="chat-view">
+  <button class="back-btn" onclick="goBack()">← Назад</button>
+  <h1 id="chat-title">Чат</h1>
+  <p class="sub" id="chat-sub"></p>
+  <div id="msg-list" class="msg-wrap"></div>
+</div>
+
+<script>
+// ── Telegram WebApp init ──────────────────────────────
+const tg  = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+// ── Получить UID из URL (?uid=123) ───────────────────
+const uid = new URLSearchParams(location.search).get("uid") || "";
+document.getElementById("uid-label").textContent = uid ? `ID: ${uid}` : "uid не передан";
+
+// ── Переключение вкладок ─────────────────────────────
+let currentTab = "chats";
+function switchTab(name) {
+  currentTab = name;
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  event.target.classList.add("active");
+  document.getElementById("tab-chats").style.display  = name === "chats"  ? "" : "none";
+  document.getElementById("tab-events").style.display = name === "events" ? "" : "none";
+  if (name === "events" && !eventsLoaded) loadEvents();
+}
+
+// ── Читаем JSON-файлы через fetch ────────────────────
+// Файлы лежат рядом с webapp.html в папке archives/{uid}/
+async function fetchJSON(path) {
+  try {
+    const r = await fetch(path);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+
+// ── Список чатов ─────────────────────────────────────
+async function loadChats() {
+  // Читаем index.json который бот генерирует автоматически
+  const index = await fetchJSON(`archives/${uid}/index.json`);
+  const el = document.getElementById("chat-list");
+
+  if (!index || !index.length) {
+    el.innerHTML = `<p class="empty">Чатов пока нет.<br>Дождитесь первых сообщений.</p>`;
+    return;
+  }
+
+  el.innerHTML = "";
+  for (const c of index) {
+    const card = document.createElement("div");
+    card.className = "chat-card" + (c.events_count > 0 ? " has-events" : "");
+    card.innerHTML = `
+      <div class="chat-title">
+        ${esc(c.chat_name)}
+        ${c.events_count > 0 ? `<span class="badge badge-red">⚠️ ${c.events_count}</span>` : ""}
+        <span class="badge badge-blue">${c.msg_count} сообщ.</span>
+      </div>
+      <div class="chat-meta">${c.last_msg ? esc(c.last_msg.from_name) + " — " + esc(c.last_msg.text?.slice(0,60) || c.last_msg.media || "") : "—"}</div>
+    `;
+    card.onclick = () => openChat(c);
+    el.appendChild(card);
+  }
+}
+
+// ── Открыть чат ──────────────────────────────────────
+async function openChat(c) {
+  document.getElementById("main-view").style.display = "none";
+  document.getElementById("chat-view").style.display = "";
+  document.getElementById("chat-title").textContent  = c.chat_name;
+  document.getElementById("chat-sub").textContent    = `${c.msg_count} сообщений · ID ${c.chat_id}`;
+  const ml = document.getElementById("msg-list");
+  ml.innerHTML = `<div class="spinner"></div>`;
+
+  const msgs = await fetchJSON(`archives/${uid}/${c.folder}/chat.json`);
+  if (!msgs || !msgs.length) { ml.innerHTML = `<p class="empty">Нет сообщений</p>`; return; }
+
+  ml.innerHTML = "";
+  // Показываем от новых к старым
+  for (const m of [...msgs].reverse()) {
+    const div = document.createElement("div");
+    div.className = "msg" + (m.deleted ? " deleted" : m.edited ? " edited" : "");
+    div.innerHTML = `
+      <div class="msg-header">
+        <span class="msg-name">${esc(m.from_name)} <span style="opacity:.4;font-weight:400">${esc(m.from_username)}</span></span>
+        <span class="msg-time">${m.sent_at?.slice(11,16) || ""}</span>
+      </div>
+      <div class="msg-text">${esc(m.text || m.media || "[пусто]")}</div>
+      ${m.deleted ? `<span class="msg-label label-del">🗑 удалено</span>` : ""}
+      ${m.edited  ? `<span class="msg-label label-edit">✏️ изменено</span>` : ""}
+    `;
+    ml.appendChild(div);
+  }
+}
+
+function goBack() {
+  document.getElementById("main-view").style.display = "";
+  document.getElementById("chat-view").style.display = "none";
+}
+
+// ── События ──────────────────────────────────────────
+let eventsLoaded = false;
+async function loadEvents() {
+  eventsLoaded = true;
+  const el = document.getElementById("events-list");
+
+  // Собираем events.json из всех чатов через index
+  const index = await fetchJSON(`archives/${uid}/index.json`);
+  if (!index) { el.innerHTML = `<p class="empty">Нет данных</p>`; return; }
+
+  let all = [];
+  for (const c of index) {
+    if (!c.events_count) continue;
+    const evs = await fetchJSON(`archives/${uid}/${c.folder}/events.json`);
+    if (evs) all.push(...evs.map(e => ({ ...e, chat_name: c.chat_name })));
+  }
+  all.sort((a, b) => b.happened_at > a.happened_at ? 1 : -1);
+
+  if (!all.length) { el.innerHTML = `<p class="empty">✅ Подозрительных событий нет</p>`; return; }
+
+  el.innerHTML = "";
+  for (const e of all) {
+    const div = document.createElement("div");
+    div.className = "event-card";
+    const icon = e.event_type === "deleted" ? "🚨 УДАЛЕНО" : "✏️ ИЗМЕНЕНО";
+    div.innerHTML = `
+      <div class="event-title">${icon}</div>
+      <div style="font-size:13px">💬 ${esc(e.chat_name)} · 👤 ${esc(e.from_name)} ${esc(e.from_username)}</div>
+      <div style="font-size:11px;opacity:.4;margin-top:3px">${e.happened_at}</div>
+      <div class="event-orig">${esc(e.original_text || "—")}</div>
+      ${e.new_text ? `<div style="font-size:12px;margin-top:6px;opacity:.6">→ ${esc(e.new_text)}</div>` : ""}
+    `;
+    el.appendChild(div);
+  }
+}
+
+// ── Экранирование HTML ───────────────────────────────
+function esc(s) {
+  return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+// ── Старт ────────────────────────────────────────────
+loadChats();
+</script>
+</body>
+</html>
